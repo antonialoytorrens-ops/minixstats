@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu -o pipefail
 
-# Usage: monitorix_embed.sh --daily|--weekly|--monthly|--yearly
+# Usage: mx-embed --daily|--weekly|--monthly|--yearly
 
 BASE="http://localhost:8080"
 CGI="$BASE/monitorix-cgi/monitorix.cgi?mode=localhost&graph=all&when=%s&color=black"
@@ -18,19 +18,35 @@ URL="${CGI//%s/$period}"
 
 html=$(curl -sf "$URL") || { echo "Error fetching $URL" >&2; exit 1; }
 
-# Embed CSS
-css_url=$(echo "$html" | grep -oP "(?<=href=['\"])http[^'\"]+\.css(?=['\"])")
+# Embed CSS (optional; missing CSS must not abort under pipefail)
+css_url=$(echo "$html" | grep -oP "(?<=href=['\"])http[^'\"]+\.css(?=['\"])" | head -n1 || true)
 if [ -n "$css_url" ]; then
     css=$(curl -sf "$css_url") || { echo "Error fetching $css_url" >&2; exit 1; }
-    link_tag=$(echo "$html" | grep -oP "<link[^>]*${css_url}[^>]*>")
-    html="${html//$link_tag/<style>${css}<\/style>}"
+    link_tag=$(echo "$html" | grep -oP "<link[^>]*${css_url}[^>]*>" | head -n1 || true)
+    if [ -n "$link_tag" ]; then
+        html="${html//$link_tag/<style>${css}</style>}"
+    fi
 fi
 
-# Embed all images (both single and double quoted src)
-for img_url in $(echo "$html" | grep -oP "(?<=src=['\"])http://[^'\"]+\.png(?=['\"])" | sort -u); do
+# Collect PNG URLs from img src, window.open zoom targets, and favicon href
+mapfile -t img_urls < <(
+    {
+        echo "$html" | grep -oP "(?<=src=['\"])http://[^'\"]+\.png(?=['\"])" || true
+        echo "$html" | grep -oP "(?<=window\.open\(')http://[^']+\.png(?=')" || true
+        echo "$html" | grep -oP "(?<=href=['\"])http://[^'\"]+\.png(?=['\"])" || true
+    } | sort -u
+)
+
+for img_url in "${img_urls[@]}"; do
+    [ -n "$img_url" ] || continue
     b64=$(curl -sf "$img_url" | base64 -w0) || { echo "Error fetching $img_url" >&2; exit 1; }
     html="${html//"$img_url"/data:image/png;base64,$b64}"
 done
 
-echo "$html"
+# Chrome blocks window.open(data:...); keep Monitorix popup size via document.write
+html=$(printf '%s' "$html" | sed -E -f <(cat <<'SED'
+s|href="javascript:void\(window\.open\('(data:image/png;base64,[^']+)','','([^']*)'\)\)"|href="#" onclick="var w=window.open('','','\2');w.document.write('<!doctype html><title>zoom</title><img src=\\'\1\\'>');return false;"|g
+SED
+))
 
+printf '%s\n' "$html"
