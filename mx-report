@@ -9,6 +9,4 @@ cd "$DIR"
 ./mx-embed --monthly > monitorix_1month.html
 ./mx-embed --yearly  > monitorix_1year.html
 
-git add .
-git commit -m "$(date '+%Y-%m-%d %H:%M:%S')"
-git push
+./mx-deploy
