@@ -1,0 +1,36 @@
+#!/bin/bash
+set -eu -o pipefail
+
+# Usage: monitorix_embed.sh --daily|--weekly|--monthly|--yearly
+
+BASE="http://localhost:8080"
+CGI="$BASE/monitorix-cgi/monitorix.cgi?mode=localhost&graph=all&when=%s&color=black"
+
+case "$1" in
+    --daily)   period=1day ;;
+    --weekly)  period=1week ;;
+    --monthly) period=1month ;;
+    --yearly)  period=1year ;;
+    *) echo "Usage: $0 --daily|--weekly|--monthly|--yearly" >&2; exit 1 ;;
+esac
+
+URL="${CGI//%s/$period}"
+
+html=$(curl -sf "$URL") || { echo "Error fetching $URL" >&2; exit 1; }
+
+# Embed CSS
+css_url=$(echo "$html" | grep -oP "(?<=href=['\"])http[^'\"]+\.css(?=['\"])")
+if [ -n "$css_url" ]; then
+    css=$(curl -sf "$css_url") || { echo "Error fetching $css_url" >&2; exit 1; }
+    link_tag=$(echo "$html" | grep -oP "<link[^>]*${css_url}[^>]*>")
+    html="${html//$link_tag/<style>${css}<\/style>}"
+fi
+
+# Embed all images (both single and double quoted src)
+for img_url in $(echo "$html" | grep -oP "(?<=src=['\"])http://[^'\"]+\.png(?=['\"])" | sort -u); do
+    b64=$(curl -sf "$img_url" | base64 -w0) || { echo "Error fetching $img_url" >&2; exit 1; }
+    html="${html//"$img_url"/data:image/png;base64,$b64}"
+done
+
+echo "$html"
+
